@@ -395,6 +395,7 @@ export function drawHitObjects(
   const fx = modDiff.flipX ? (x: number) => 512 - x : (x: number) => x;
   const fy = modDiff.flipY ? (y: number) => 384 - y : (y: number) => y;
   const isHD = modDiff.isHD;
+  const isTC = modDiff.isTC;
   let firstObjIdx = 0;
   if (isHD) {
     for (let j = 0; j < beatmap.hitObjects.length; j++) {
@@ -547,11 +548,15 @@ export function drawHitObjects(
         ctx.globalAlpha = Math.max(0, hdSliderBodyAlpha(timeMs, obj.time - preempt, preempt, obj.time + slideDur * obj.slides));
       }
       const path = getSliderPathForMod(obj, modDiff.flipX, modDiff.flipY);
+      const borderColor = isTC ? color : skin.config.sliderBorder;
       const trackColor = skin.config.sliderTrackOverride ?? color;
-      drawSliderBody(ctx, obj, path, radius, skin.config.sliderBorder, trackColor, modDiff.flipX, modDiff.flipY, qualityTotal);
+      drawSliderBody(ctx, obj, path, radius, borderColor, trackColor, modDiff.flipX, modDiff.flipY, qualityTotal, isTC);
       ctx.restore();
       continue;
     }
+
+    // Traceable hit circles only render in the approach-circle pass.
+    if (isTC && obj.type === 'circle') continue;
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -616,7 +621,7 @@ export function drawHitObjects(
         ctx.restore();
       }
 
-      if (timeMs < obj.time) {
+      if (!isTC && timeMs < obj.time) {
         if (isHD) {
           const headAlpha = hdCircleAlpha(timeMs, obj.time - preempt, preempt);
           if (headAlpha > 0) {
@@ -632,8 +637,8 @@ export function drawHitObjects(
         }
       }
 
-      // Hidden skips explosion: object already invisible by hit time.
-      if (!isHD && wasHit && timeMs >= obj.time && timeMs < obj.time + EXPLOSION_TOTAL_DUR) {
+      // Hidden and Traceable both suppress the slider-head explosion.
+      if (!isHD && !isTC && wasHit && timeMs >= obj.time && timeMs < obj.time + EXPLOSION_TOTAL_DUR) {
         const dt = timeMs - obj.time;
         const explosionAlpha = Math.max(0, 1 - dt / EXPLOSION_FADE_DUR);
         ctx.save();
@@ -824,8 +829,7 @@ function drawApproachCircle(
   ctx.stroke();
 }
 
-// Slider body cache: the body (border + dark interior + blurred glow) is fully
-// determined by (slider, radius, borderColor, flipX, flipY).  None of these change
+// Slider geometry, colours, quality and outline mode typically stay fixed
 // mid-session, so we build each body once into a tight-bbox offscreen and blit
 // it every frame.  Firefox's software-rasterised 2D filter/compositing path
 // makes the previous "rebuild every frame into a full 1280×720 offscreen"
@@ -845,6 +849,7 @@ interface CachedSliderBody {
   flipX: boolean;
   flipY: boolean;
   quality: number;
+  borderOnly: boolean;
 }
 const _sliderBodyCache = new WeakMap<Slider, CachedSliderBody>();
 
@@ -873,6 +878,7 @@ function buildSliderBody(
   borderColor: string,
   trackColor: string,
   quality: number,
+  borderOnly: boolean,
 ): { bmp: OffscreenCanvas; ox: number; oy: number; w: number; h: number } | null {
   if (path.length < 2) return null;
 
@@ -913,6 +919,18 @@ function buildSliderBody(
     oc.lineCap = 'round';
     oc.lineJoin = 'round';
   };
+
+  if (borderOnly) {
+    // Traceable uses the standard border width and leaves the track transparent.
+    strokePts();
+    oc.lineWidth = 2 * radius * (1 - SLIDER_SHADOW_PORTION);
+    oc.strokeStyle = borderColor;
+    oc.stroke();
+    oc.globalCompositeOperation = 'destination-out';
+    oc.lineWidth = 2 * radius * (1 - SLIDER_BORDER_PORTION);
+    oc.stroke();
+    return { bmp: osc, ox, oy, w, h };
+  }
 
   // Cross-section colour ramp from osu! LegacyDrawableSliderPath.ColourAt (no blur —
   // the soft look is this gradient + path anti-aliasing): transparent→25%-black drop
@@ -972,6 +990,7 @@ function drawSliderBody(
   flipX: boolean,
   flipY: boolean,
   quality: number,
+  borderOnly: boolean,
 ): void {
   let cached = _sliderBodyCache.get(slider);
   if (
@@ -981,11 +1000,12 @@ function drawSliderBody(
     cached.trackColor !== trackColor ||
     cached.flipX !== flipX ||
     cached.flipY !== flipY ||
-    cached.quality !== quality
+    cached.quality !== quality ||
+    cached.borderOnly !== borderOnly
   ) {
-    const built = buildSliderBody(path, radius, borderColor, trackColor, quality);
+    const built = buildSliderBody(path, radius, borderColor, trackColor, quality, borderOnly);
     if (built === null) return;
-    cached = { ...built, radius, borderColor, trackColor, flipX, flipY, quality };
+    cached = { ...built, radius, borderColor, trackColor, flipX, flipY, quality, borderOnly };
     _sliderBodyCache.set(slider, cached);
   }
   // bmp is quality× oversized; draw back at logical (w, h) so the main
