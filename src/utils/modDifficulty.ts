@@ -79,7 +79,7 @@ export interface ModDifficulty {
   /**
    * Stable mod bitmask. For lazer replays (acronym mods) this is reconstructed
    * from the boolean flags below so bitmask-based consumers (score multiplier,
-   * grade) keep working; mods with no stable bit (AC, CO) are only visible via
+   * grade) keep working; mods with no stable bit (AC, CO, TC) are only visible via
    * their flags.
    */
   readonly mods: number;
@@ -90,6 +90,8 @@ export interface ModDifficulty {
   readonly isHT: boolean;
   readonly isNC: boolean;
   readonly isHD: boolean;
+  /** osu!standard Traceable: hide hit circles and draw slider outlines. */
+  readonly isTC: boolean;
   readonly isFL: boolean;
   readonly isNF: boolean;
   // Mania-specific mods. isHD (Hidden) and isFL (Flashlight) reuse the shared
@@ -187,6 +189,7 @@ export function computeModDifficulty(beatmap: BeatmapData, replay: ReplayData): 
   let maniaBaseOd = beatmap.overallDifficulty;
 
   let isHR = false, isEZ = false, isDT = false, isHT = false, isNC = false, isHD = false, isFL = false;
+  let isTC = false;
   let isNF = false, isSD = false, isPF = false, isAC = false;
   let isMirror = false, isFadeIn = false, isCover = false;
   // osu!std Mirror `reflection`: 0 = Horizontal (default), 1 = Vertical, 2 = Both.
@@ -262,6 +265,7 @@ export function computeModDifficulty(beatmap: BeatmapData, replay: ReplayData): 
           break;
         }
         case 'HD': isHD = true; break;
+        case 'TC': isTC = replay.mode === 0; break;
         case 'FL': isFL = true; break;
         case 'MR': {
           isMirror = true;
@@ -405,7 +409,7 @@ export function computeModDifficulty(beatmap: BeatmapData, replay: ReplayData): 
     if (isPF) modsBitmask |= Mod.Perfect;
     if (isFadeIn) modsBitmask |= (1 << 20);
     if (isMirror) modsBitmask |= (1 << 30);
-    // AC and CO have no stable bit; visible only via modDiff.isAC / isCover.
+    // AC, CO, and TC have no stable bit.
   } else {
     modsBitmask = replay.mods;
   }
@@ -423,7 +427,7 @@ export function computeModDifficulty(beatmap: BeatmapData, replay: ReplayData): 
     maniaHitWindowOk, maniaHitWindowMeh, maniaHitWindowMiss,
     speed,
     mods: modsBitmask,
-    isHR, isEZ, isDT, isHT, isNC, isHD, isFL,
+    isHR, isEZ, isDT, isHT, isNC, isHD, isTC, isFL,
     isNF, isSD, isPF, isAC,
     isMirror, isFadeIn, isCover, coverCoverage, coverAlong,
     flipX, flipY,
