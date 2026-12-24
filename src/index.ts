@@ -68,8 +68,8 @@ export { generateCatchAutoReplay } from './rulesets/catch/autoGenerator';
 
 // ---- Rendering / playback ----
 export {
-  createReplaySession, buildSkin,
-  type ReplaySessionInputs, type CoreSession, type BeatmapAssets,
+  createReplaySession, createAutoPreviewSession, buildSkin,
+  type ReplaySessionInputs, type AutoPreviewInputs, type CoreSession, type BeatmapAssets,
 } from './session';
 export { Renderer, type RenderOptions, type ExportRenderBundle } from './renderer/Renderer';
 export { Player } from './player/Player';

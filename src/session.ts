@@ -6,6 +6,8 @@ import { parseReplay } from './parsers/ReplayParser.js';
 import { parseBeatmap } from './parsers/BeatmapParser.js';
 import { mergeSkinAssets, loadLazerDefaultSounds, loadLazerDefaultModIcons } from './parsers/SkinLoader.js';
 import { loadBeatmapSet } from './parsers/BeatmapSetLoader.js';
+import { generateStdAutoReplay } from './rulesets/std/autoGenerator.js';
+import { synthesizeAutoReplay } from './utils/autoReplay.js';
 import { applyStacking } from './utils/stacking.js';
 import { computeModDifficulty, type ModDifficulty } from './utils/modDifficulty.js';
 import { slideDurationMs } from './utils/sliderDuration.js';
@@ -248,6 +250,79 @@ export function buildSkin(
   return { ...skinAssets, spinnerImages };
 }
 
+export interface AutoPreviewInputs extends Omit<ReplaySessionInputs, 'replay' | 'beatmapSet' | 'fetchOsuOverride'> {
+  beatmapSet: ArrayBuffer;
+  /** MD5 of the selected difficulty's original .osu bytes. */
+  beatmapHash: string;
+}
+
+async function decodeSet(
+  inputs: ReplaySessionInputs | AutoPreviewInputs,
+  beatmapHash: string,
+): Promise<BeatmapAssets> {
+  if (!(inputs.beatmapSet instanceof ArrayBuffer)) return inputs.beatmapSet;
+  const { osuBytes, audioBuffer: songBuffer, background, beatmapSounds, storyboard, storyboardImages, video } =
+    await loadBeatmapSet(inputs.beatmapSet, beatmapHash, inputs.audioContext,
+      'fetchOsuOverride' in inputs ? inputs.fetchOsuOverride : undefined, {
+        storyboard: inputs.storyboard === true,
+        video: inputs.storyboard === true && inputs.video === true,
+        storyboardDecodeQuality: storyboardDecodeQuality(inputs.pageZoom ?? 1),
+      });
+  const beatmap = parseBeatmap(new TextDecoder('utf-8').decode(osuBytes));
+  beatmap.rawOsu = osuBytes;
+  return { beatmap, songBuffer, background, beatmapSounds, storyboard, storyboardImages, video };
+}
+
+// Bound the work before stacking samples slider geometry and Auto expands held
+// objects into 60 Hz frames. A tiny malformed .osu can declare hours of repeats.
+function validatePreview(beatmap: BeatmapData): void {
+  if (beatmap.mode !== 0 || !beatmap.hitObjects.length) {
+    throw new Error('Auto preview requires a playable osu!standard difficulty.');
+  }
+  const limitMs = 2 * 60 * 60 * 1000;
+  let heldMs = 0;
+  let pathPixels = 0;
+  for (const obj of beatmap.hitObjects) {
+    let duration = 0;
+    if (obj.type === 'spinner') duration = obj.endTime - obj.time;
+    if (obj.type === 'slider') {
+      pathPixels += obj.length;
+      duration = slideDurationMs(beatmap, obj) * obj.slides;
+      if (!(obj.length > 0 && pathPixels <= 2_000_000 && duration > 0)) {
+        throw new Error('Invalid or oversized preview slider.');
+      }
+    }
+    heldMs += duration;
+    if (!(obj.time >= 0 && duration >= 0 && obj.time + duration <= limitMs && heldMs <= limitMs)) {
+      throw new Error('Invalid or oversized preview timeline.');
+    }
+  }
+}
+
+/** Build an osu!standard Auto session without an .osr. Start and dispose it like a replay. */
+export async function createAutoPreviewSession(inputs: AutoPreviewInputs): Promise<CoreSession> {
+  const hash = inputs.beatmapHash.toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(hash)) throw new Error('A difficulty MD5 is required for auto preview.');
+  const assets = await decodeSet(inputs, hash);
+  try {
+    const { beatmap } = assets;
+    validatePreview(beatmap);
+    const difficulty = computeModDifficulty(beatmap, synthesizeAutoReplay(beatmap, hash, []));
+    applyStacking(beatmap, difficulty);
+    // The player ignores negative deltas. Drop pre-roll before zero so early
+    // notes keep their absolute map time, and leave time for the final judgement.
+    const frames = generateStdAutoReplay(beatmap, difficulty).filter(frame => frame.time >= 0);
+    const last = frames[frames.length - 1]!;
+    frames.push({ ...last, time: last.time + 1000, keys: 0 });
+    const replay = synthesizeAutoReplay(beatmap, hash, frames);
+    return await createReplaySession({ ...inputs, replay, beatmapSet: assets });
+  } catch (error) {
+    assets.background?.close();
+    for (const image of assets.storyboardImages.values()) image.bitmap.close();
+    throw error;
+  }
+}
+
 /**
  * Build an inert (not yet started) replay session: parse → mod difficulty → stacking →
  * sound merge + cache warm → time mapping → Player/Renderer/AudioSync. Start playback with
@@ -260,23 +335,8 @@ export async function createReplaySession(inputs: ReplaySessionInputs): Promise<
     ? await parseReplay(inputs.replay)
     : inputs.replay;
 
-  let assets: BeatmapAssets;
   const fresh = inputs.beatmapSet instanceof ArrayBuffer;
-  if (inputs.beatmapSet instanceof ArrayBuffer) {
-    const { osuBytes, audioBuffer: songBuffer, background, beatmapSounds, storyboard, storyboardImages, video } =
-      await loadBeatmapSet(inputs.beatmapSet, replayData.beatmapHash, audioContext, inputs.fetchOsuOverride, {
-        storyboard: inputs.storyboard === true,
-        video: inputs.storyboard === true && inputs.video === true,
-        storyboardDecodeQuality: storyboardDecodeQuality(inputs.pageZoom ?? 1),
-      });
-    const beatmap = parseBeatmap(new TextDecoder('utf-8').decode(osuBytes));
-    // Stash the raw .osu on the beatmap: consumers that re-parse it themselves (e.g.
-    // difficulty/pp calculators) read it from here, and it survives asset-reuse rebuilds.
-    beatmap.rawOsu = osuBytes;
-    assets = { beatmap, songBuffer, background, beatmapSounds, storyboard, storyboardImages, video };
-  } else {
-    assets = inputs.beatmapSet;
-  }
+  const assets = await decodeSet(inputs, replayData.beatmapHash);
   const beatmapData   = assets.beatmap;
   const songBuffer    = assets.songBuffer;
   const background    = assets.background;

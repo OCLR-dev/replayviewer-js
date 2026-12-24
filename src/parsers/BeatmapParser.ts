@@ -181,6 +181,8 @@ export function parseBeatmap(text: string): BeatmapData {
         } else if (typeFlags & 2) {
           const curveRaw = parts[5] ?? '';
           const slides = parseInt(parts[6] ?? '1', 10);
+          // Validate before expanding the edge arrays, including for Auto previews.
+          if (!(slides > 0 && slides <= 9000)) throw new Error('Invalid slider repeat count.');
           const length = parseFloat(parts[7] ?? '0');
 
           const pipeParts = curveRaw.split('|');
