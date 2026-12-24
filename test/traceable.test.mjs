@@ -77,9 +77,25 @@ SliderTickRate:1
   assert.deepEqual(regular.canvas.text, ['2', '1']);
   assert.ok(regular.canvas.fills.length > 0);
   const [body] = regular.canvas.bitmaps;
-  assert.ok(body.strokes.some(([operation, colour]) => operation === 'source-over' && colour.startsWith('rgba(')));
+  const checkTrack = bitmap => {
+    const bands = bitmap.strokes.filter(([, colour]) => colour.startsWith('rgb('));
+    assert.ok(bands.length > 1);
+    const channels = band => band[1].match(/\d+/g).map(Number);
+    const rim = channels(bands[0]);
+    const centre = channels(bands.at(-1));
+    assert.ok(bands[0][2] > bands.at(-1)[2]);
+    assert.ok(centre.every((value, i) => value < rim[i]), 'Both sides are brighter than the centre');
+    assert.deepEqual(bitmap.strokes.filter(([op]) => op === 'destination-out'), [
+      ['destination-out', 'rgba(0,0,0,0.3)', bands[0][2]],
+    ], 'Track opacity is applied once after compositing');
+    return centre;
+  };
+  assert.deepEqual(checkTrack(body), [153, 0, 0], 'Uses the combo colour by default');
+  const strokeCount = body.strokes.length;
   regular.renderer.renderFrameAt(2150); // During the final, reversed slider span.
-  assert.equal(regular.canvas.bitmaps.at(-1), body);
+  assert.deepEqual(regular.canvas.bitmaps, [body, body]);
+  assert.equal(regular.canvas.bitmaps[1], body);
+  assert.equal(body.strokes.length, strokeCount, 'Reusing a body must not paint it again');
 
   const tc = makeRenderer(traceable);
   tc.renderer.renderFrameAt(800);
@@ -105,5 +121,16 @@ SliderTickRate:1
     const headFill = 'rgba(255,0,0,0.25)';
     assert.ok(regular.canvas.fills.slice(regularStart).includes(headFill));
     assert.ok(!tc.canvas.fills.slice(tcStart).includes(headFill));
+  }
+
+  // Even black and white overrides need visible contrast.
+  for (const override of ['#000000', '#ffffff']) {
+    skin.config.sliderTrackOverride = override;
+    regular.renderer.renderFrameAt(800);
+    const tinted = regular.canvas.bitmaps.at(-1);
+    assert.notEqual(tinted, body);
+    const centre = checkTrack(tinted);
+    assert.equal(centre[0], centre[1]);
+    assert.equal(centre[0], override === '#000000' ? 0 : 153);
   }
 });

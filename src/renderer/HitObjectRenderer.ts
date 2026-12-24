@@ -853,7 +853,7 @@ interface CachedSliderBody {
 }
 const _sliderBodyCache = new WeakMap<Slider, CachedSliderBody>();
 
-// Slider-body cross-section, faithful to osu! LegacyDrawableSliderPath.ColourAt:
+// Ring placement follows osu! LegacySliderBody. The track is lit from its edges.
 // position 0 = outer edge, 1 = centre. [0,SHADOW] = transparent→25%-black drop shadow,
 // [SHADOW,BORDER] = SliderBorder ring, [BORDER,1] = track gradient. SHADOW = 1 −
 // LEGACY_CIRCLE_RADIUS/OBJECT_RADIUS = 5/64, so with path radius = `radius` (osu's
@@ -912,70 +912,61 @@ function buildSliderBody(
   const oc = osc.getContext('2d')!;
   oc.scale(quality, quality);
 
-  const strokePts = (): void => {
-    oc.beginPath();
-    oc.moveTo(xs[0]! - ox, ys[0]! - oy);
-    for (let i = 1; i < n; i++) oc.lineTo(xs[i]! - ox, ys[i]! - oy);
-    oc.lineCap = 'round';
-    oc.lineJoin = 'round';
+  // Reuse the same path for every layer. A single stroke covers its own
+  // overlaps once, including tight reversals and self-intersections.
+  oc.beginPath();
+  oc.moveTo(xs[0]! - ox, ys[0]! - oy);
+  for (let i = 1; i < n; i++) oc.lineTo(xs[i]! - ox, ys[i]! - oy);
+  oc.lineCap = 'round';
+  oc.lineJoin = 'round';
+
+  const stroke = (width: number, colour: string): void => {
+    oc.lineWidth = width;
+    oc.strokeStyle = colour;
+    oc.stroke();
   };
 
+  const diameter = 2 * radius;
+  const borderWidth = diameter * (1 - SLIDER_SHADOW_PORTION);
+  const trackWidth = diameter * (1 - SLIDER_BORDER_PORTION);
+  if (!borderOnly) {
+    // Build the soft rim from the outside in. Account for alpha already
+    // underneath each stroke so the innermost shadow reaches exactly 25%.
+    const steps = Math.max(1, Math.min(12, Math.ceil(radius * quality * SLIDER_SHADOW_PORTION)));
+    const alphaStep = 0.25 / steps;
+    for (let i = 0; i < steps; i++) {
+      const width = diameter - (diameter - borderWidth) * i / steps;
+      stroke(width, `rgba(0,0,0,${alphaStep / (1 - i * alphaStep)})`);
+    }
+  }
+
+  stroke(borderWidth, borderColor);
   if (borderOnly) {
-    // Traceable uses the standard border width and leaves the track transparent.
-    strokePts();
-    oc.lineWidth = 2 * radius * (1 - SLIDER_SHADOW_PORTION);
-    oc.strokeStyle = borderColor;
-    oc.stroke();
+    // Traceable leaves the entire track transparent.
     oc.globalCompositeOperation = 'destination-out';
-    oc.lineWidth = 2 * radius * (1 - SLIDER_BORDER_PORTION);
-    oc.stroke();
+    stroke(trackWidth, borderColor);
     return { bmp: osc, ox, oy, w, h };
   }
 
-  // Cross-section colour ramp from osu! LegacyDrawableSliderPath.ColourAt (no blur —
-  // the soft look is this gradient + path anti-aliasing): transparent→25%-black drop
-  // shadow at the rim, SliderBorder ring at LEGACY_CIRCLE_RADIUS, then the track accent
-  // (combo or SliderTrackOverride) darkened at the border → lightened toward the centre,
-  // both at 0.7 alpha.
-  const [tr, tg, tb] = hexToRgb(trackColor);
-  const or = tr / 1.1, og = tg / 1.1, ob = tb / 1.1;                 // Darken(0.1)
-  const ir = Math.min(255, tr * 1.125 + 63.75);                     // lighten(0.5)
-  const ig = Math.min(255, tg * 1.125 + 63.75);
-  const ib = Math.min(255, tb * 1.125 + 63.75);
-
-  const colourAt = (p: number): string => {
-    if (p <= SLIDER_SHADOW_PORTION) return `rgba(0,0,0,${0.25 * (p / SLIDER_SHADOW_PORTION)})`;
-    if (p <= SLIDER_BORDER_PORTION) return borderColor;
-    const t = (p - SLIDER_BORDER_PORTION) / (1 - SLIDER_BORDER_PORTION);
-    const r = Math.round(or + t * (ir - or));
-    const g = Math.round(og + t * (ig - og));
-    const b = Math.round(ob + t * (ib - ob));
-    return `rgba(${r},${g},${b},0.7)`;
+  // Paint opaque bands first so antialiased edges blend colours without
+  // leaving transparent seams. Mixing the rim towards white also lights
+  // black skins, while scaling the centre keeps white skins shaded.
+  const [r, g, b] = hexToRgb(trackColor);
+  const shade = (channel: number, light: number): number => {
+    const centre = channel * 0.6;
+    const rim = channel * 0.72 + 255 * 0.28;
+    return Math.round(centre + (rim - centre) * light);
   };
-
-  // Concentric bands, widest → narrowest. Each band CLEARS its disc
-  // (destination-out) then fills it once (source-over), so every pixel is painted
-  // exactly once at its own cross-section alpha — the 0.7 track / 1.0 border /
-  // shadow-ramp values land verbatim. The previous destination-over version left
-  // the translucent centre uncovered (dst.α=0.7<1), so each wider band bled in
-  // *under* it and the track alpha compounded toward opaque toward the path
-  // centre — that is what made bodies look solid instead of see-through.
-  // Band count scales with rendered radius.
-  const steps = Math.max(24, Math.min(64, Math.ceil(radius * quality / 2)));
-  for (let s = steps - 1; s >= 0; s--) {
-    const lw = (2 * radius) * (s + 1) / steps;
-    oc.globalCompositeOperation = 'destination-out';
-    strokePts();
-    oc.lineWidth   = lw;
-    oc.strokeStyle = '#000';
-    oc.stroke();
-
-    oc.globalCompositeOperation = 'source-over';
-    strokePts();
-    oc.lineWidth   = lw;
-    oc.strokeStyle = colourAt(1 - (s + 0.5) / steps);
-    oc.stroke();
+  const bands = Math.max(24, Math.min(64, Math.ceil(trackWidth * quality / 2)));
+  for (let i = bands; i > 0; i--) {
+    const distance = (i - 1) / (bands - 1); // 0 at the centre, 1 at the rim
+    const light = distance * distance;
+    stroke(trackWidth * i / bands, `rgb(${shade(r, light)},${shade(g, light)},${shade(b, light)})`);
   }
+
+  // Apply the legacy 70% track opacity once to the finished bitmap.
+  oc.globalCompositeOperation = 'destination-out';
+  stroke(trackWidth, 'rgba(0,0,0,0.3)');
 
   return { bmp: osc, ox, oy, w, h };
 }
