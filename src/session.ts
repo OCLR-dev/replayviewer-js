@@ -254,6 +254,8 @@ export interface AutoPreviewInputs extends Omit<ReplaySessionInputs, 'replay' | 
   beatmapSet: ArrayBuffer;
   /** MD5 of the selected difficulty's original .osu bytes. */
   beatmapHash: string;
+  /** Stable mod bitmask used by both the Auto generator and playback. Defaults to NoMod. */
+  mods?: number;
 }
 
 async function decodeSet(
@@ -307,14 +309,15 @@ export async function createAutoPreviewSession(inputs: AutoPreviewInputs): Promi
   try {
     const { beatmap } = assets;
     validatePreview(beatmap);
-    const difficulty = computeModDifficulty(beatmap, synthesizeAutoReplay(beatmap, hash, []));
+    const mods = inputs.mods ?? 0;
+    const difficulty = computeModDifficulty(beatmap, synthesizeAutoReplay(beatmap, hash, [], mods));
     applyStacking(beatmap, difficulty);
     // The player ignores negative deltas. Drop pre-roll before zero so early
     // notes keep their absolute map time, and leave time for the final judgement.
     const frames = generateStdAutoReplay(beatmap, difficulty).filter(frame => frame.time >= 0);
     const last = frames[frames.length - 1]!;
     frames.push({ ...last, time: last.time + 1000, keys: 0 });
-    const replay = synthesizeAutoReplay(beatmap, hash, frames);
+    const replay = synthesizeAutoReplay(beatmap, hash, frames, mods);
     return await createReplaySession({ ...inputs, replay, beatmapSet: assets });
   } catch (error) {
     assets.background?.close();

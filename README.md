@@ -92,15 +92,18 @@ session.destroy();
 
 Use `createAutoPreviewSession` to preview an osu!standard difficulty without an
 `.osr`. Supply the MD5 of the exact `.osu` bytes inside the archive. The session
-uses the same controls and lifecycle as the example above. Its generated
-NoMod play exists only in memory.
+uses the same controls and lifecycle as the example above. The generated
+play exists only in memory. Omit `mods` for NoMod or supply a stable mod
+bitmask. The generator and player use the same settings for stacking,
+cursor positions, visibility and timing.
 
 ```js
-import { createAutoPreviewSession } from 'replayviewer-js';
+import { createAutoPreviewSession, Mod } from 'replayviewer-js';
 
 const session = await createAutoPreviewSession({
   canvas, audioContext, skin: buildSkin(skin),
   beatmapSet: oszArrayBuffer, beatmapHash: difficultyMd5,
+  mods: Mod.HardRock,
 });
 ```
 
